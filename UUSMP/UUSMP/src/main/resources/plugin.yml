@@ -1,0 +1,30 @@
+name: UUSMP
+version: 1.0.0
+main: uusmp.UUSMP
+api-version: '1.21'
+description: Unstable-SMP style armies, orbitals, weapons, forge, underworld and farlands
+commands:
+  uusmp:
+    description: UUSMP status
+  'null':
+    description: Control your Null army
+  clown:
+    description: Control your Clown army
+  law:
+    description: Control your Law army
+  army:
+    description: Control any army (/army <army> <subcommand>)
+  orbital:
+    description: Summon and fire orbitals
+  uuweapon:
+    description: Give yourself a UU weapon
+  forge:
+    description: Open the UU Forge
+  underworld:
+    description: Travel to / from the Underworld
+  farlands:
+    description: Travel to / from the Farlands
+permissions:
+  uusmp.use:
+    description: Use all UUSMP commands
+    default: op

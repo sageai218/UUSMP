@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------
+# UUSMP config.  Armies are fully data driven: copy a block under
+# "armies" to create a new one, then use  /army <id> summon
+# (/null, /clown and /law are shortcuts for those three ids)
+# ---------------------------------------------------------------
+max-soldiers-per-player: 30
+default-summon-amount: 10
+assist-owner: true          # soldiers join fights you are in
+gift-cooldown-seconds: 30   # /null give cooldown
+
+potup:
+  seconds: 120
+  amplifier: 1              # 1 = level II
+
+orbitals:
+  wither: { cooldown: 5, radius: 7 }
+  stab:   { cooldown: 3 }
+  nuke:   { cooldown: 60, power: 12, delay-seconds: 3, break-blocks: false }
+  stasis: { cooldown: 20, radius: 8, seconds: 8 }
+
+armies:
+  "null":
+    display: "Null"
+    color: DARK_GRAY
+    mob: ZOMBIE
+    helmet: NETHERITE_HELMET
+    chestplate: NETHERITE_CHESTPLATE
+    leggings: NETHERITE_LEGGINGS
+    boots: NETHERITE_BOOTS
+    weapon: NETHERITE_SWORD
+    health: 40
+    damage: 9
+    speed: 0.32
+    gifts: ["GOLDEN_APPLE:4", "ENDER_PEARL:8", "TOTEM_OF_UNDYING:1"]
+  clown:
+    display: "Clown"
+    color: LIGHT_PURPLE
+    mob: VINDICATOR
+    helmet: GOLDEN_HELMET
+    chestplate: GOLDEN_CHESTPLATE
+    leggings: GOLDEN_LEGGINGS
+    boots: GOLDEN_BOOTS
+    weapon: GOLDEN_AXE
+    health: 30
+    damage: 7
+    speed: 0.36
+    gifts: ["CAKE:2", "FIREWORK_ROCKET:16", "GOLDEN_CARROT:16"]
+  law:
+    display: "Law"
+    color: BLUE
+    mob: PIGLIN_BRUTE
+    helmet: IRON_HELMET
+    chestplate: IRON_CHESTPLATE
+    leggings: IRON_LEGGINGS
+    boots: IRON_BOOTS
+    weapon: IRON_AXE
+    health: 50
+    damage: 8
+    speed: 0.30
+    gifts: ["IRON_INGOT:32", "SHIELD:1", "COOKED_BEEF:16"]
+  ender:
+    display: "Ender"
+    color: DARK_PURPLE
+    mob: SKELETON
+    helmet: DIAMOND_HELMET
+    chestplate: DIAMOND_CHESTPLATE
+    leggings: DIAMOND_LEGGINGS
+    boots: DIAMOND_BOOTS
+    weapon: BOW
+    health: 30
+    damage: 6
+    speed: 0.28
+    gifts: ["ARROW:64", "ENDER_PEARL:16"]
