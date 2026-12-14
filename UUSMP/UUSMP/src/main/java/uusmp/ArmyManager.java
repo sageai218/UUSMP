@@ -10,10 +10,15 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Vector;
 
 import java.util.*;
 
 public class ArmyManager {
+    /** Owner id used for base residents (never a real player). */
+    public static final UUID RESIDENT = new UUID(0L, 0L);
+
     public enum Mode { FOLLOW, STAY, FORMATION, ATTACK }
 
     public static class Squad {
@@ -24,10 +29,11 @@ public class ArmyManager {
         public String shape = "line";
         public Location anchor;
         public UUID target;
+        public int pending = 0;   // soldiers still coming out of the portal
+        public int nameIdx = 0;
 
         Squad(UUID owner, ArmyType type) { this.owner = owner; this.type = type; }
 
-        /** Living soldiers; forgets dead/missing ones. */
         public List<Mob> live() {
             List<Mob> out = new ArrayList<>();
             ids.removeIf(id -> {
@@ -43,14 +49,19 @@ public class ArmyManager {
     public final Map<String, ArmyType> types = new LinkedHashMap<>();
     private final Map<String, Squad> squads = new HashMap<>();
     private final Map<String, Long> giftCd = new HashMap<>();
-    private final NamespacedKey ownerKey, armyKey;
+    private final Map<UUID, UUID> mobToVisual = new HashMap<>();
+    private final Map<UUID, UUID> visualToMob = new HashMap<>();
+    private final NamespacedKey ownerKey, armyKey, visualKey;
 
     public ArmyManager(UUSMP plugin) {
         this.plugin = plugin;
         this.ownerKey = new NamespacedKey(plugin, "army_owner");
         this.armyKey = new NamespacedKey(plugin, "army_type");
+        this.visualKey = new NamespacedKey(plugin, "army_visual");
         reload();
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 10L);
+        Bukkit.getScheduler().runTaskTimer(plugin, this::syncVisuals, 1L, 1L);
+        Bukkit.getScheduler().runTask(plugin, this::purgeOrphans);
     }
 
     public void reload() {
@@ -67,7 +78,7 @@ public class ArmyManager {
 
     public int totalSoldiers(UUID owner) {
         int n = 0;
-        for (Squad s : squads.values()) if (s.owner.equals(owner)) n += s.live().size();
+        for (Squad s : squads.values()) if (s.owner.equals(owner)) n += s.live().size() + s.pending;
         return n;
     }
 
@@ -79,52 +90,139 @@ public class ArmyManager {
         try { return UUID.fromString(s); } catch (IllegalArgumentException ex) { return null; }
     }
 
-    // ---------- actions ----------
+    /** True for the visible "body" entity of a bot. */
+    public boolean isVisual(Entity e) {
+        return e != null && e.getPersistentDataContainer().has(visualKey, PersistentDataType.STRING);
+    }
+
+    /** The real mob behind a visual body (or null). */
+    public Entity linkedMob(Entity visual) {
+        UUID id = visualToMob.get(visual.getUniqueId());
+        return id == null ? null : Bukkit.getEntity(id);
+    }
+
+    /** The visual body of a real mob (or null). */
+    public Entity visualOf(Entity mob) {
+        UUID id = mobToVisual.get(mob.getUniqueId());
+        return id == null ? null : Bukkit.getEntity(id);
+    }
+
+    public boolean isOrphan(Entity e) {
+        var pdc = e.getPersistentDataContainer();
+        if (!pdc.has(armyKey, PersistentDataType.STRING) && !pdc.has(visualKey, PersistentDataType.STRING)) return false;
+        UUID id = e.getUniqueId();
+        return !mobToVisual.containsKey(id) && !visualToMob.containsKey(id);
+    }
+
+    private void purgeOrphans() {
+        for (World w : Bukkit.getWorlds())
+            for (Entity e : w.getEntities()) if (isOrphan(e)) e.remove();
+    }
+
+    public void removeVisual(UUID mobId) {
+        UUID v = mobToVisual.remove(mobId);
+        if (v == null) return;
+        visualToMob.remove(v);
+        Entity e = Bukkit.getEntity(v);
+        if (e != null) e.remove();
+    }
+
+    private void kill(Mob m) {
+        removeVisual(m.getUniqueId());
+        m.remove();
+    }
+
+    /** Every tick: the visible body follows the invisible mob. */
+    private void syncVisuals() {
+        for (Iterator<Map.Entry<UUID, UUID>> it = mobToVisual.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<UUID, UUID> en = it.next();
+            Entity mob = Bukkit.getEntity(en.getKey());
+            Entity vis = Bukkit.getEntity(en.getValue());
+            if (mob == null || mob.isDead() || !mob.isValid()) {
+                if (vis != null) vis.remove();
+                visualToMob.remove(en.getValue());
+                it.remove();
+                continue;
+            }
+            if (vis == null) continue;
+            vis.teleport(mob.getLocation());
+        }
+    }
+
+    // ---------- summoning ----------
     public int summon(Player p, ArmyType t, int amount) {
         int room = plugin.getConfig().getInt("max-soldiers-per-player", 30) - totalSoldiers(p.getUniqueId());
         amount = Math.min(amount, room);
         if (amount <= 0) return 0;
-        Squad s = squad(p.getUniqueId(), t);
-        Location base = p.getLocation();
-        World w = base.getWorld();
+        final Squad s = squad(p.getUniqueId(), t);
+        Location from = p.getLocation();
+        Vector dir = from.getDirection().setY(0);
+        if (dir.lengthSquared() < 1e-4) dir = new Vector(0, 0, 1);
+        dir.normalize();
+        final double dx = dir.getX(), dz = dir.getZ();
+        final Location spot = from.clone().add(dx * 4, 0, dz * 4);
+        final boolean portal = t.summon.endsWith("portal");
+        s.pending += amount;
+        if (portal) portalEffect(spot, dir, t, 30 + amount * 6 + 20);
         for (int i = 0; i < amount; i++) {
-            double ang = Math.random() * Math.PI * 2, r = 2 + Math.random() * 2;
-            Location loc = base.clone().add(Math.cos(ang) * r, 0, Math.sin(ang) * r);
-            Mob m = (Mob) w.spawnEntity(loc, t.mob);
-            setup(m, p, t);
-            s.ids.add(m.getUniqueId());
-            w.spawnParticle(Particle.SOUL_FIRE_FLAME, loc.clone().add(0, 1, 0), 15, 0.3, 0.6, 0.3, 0.02);
+            long delay = portal ? 30 + i * 6L : 8L + i;
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                s.pending = Math.max(0, s.pending - 1);
+                if (!p.isOnline()) return;
+                Location at = spot.clone().add(Math.random() - 0.5, 0, Math.random() - 0.5);
+                Mob m = spawnMob(at, t, p.getUniqueId(), pickName(s, t));
+                s.ids.add(m.getUniqueId());
+                m.setVelocity(new Vector(-dx * 0.35, 0.2, -dz * 0.35)); // step out toward the summoner
+                spawnFx(at, t);
+            }, delay);
         }
-        w.playSound(base, Sound.ENTITY_ZOMBIE_VILLAGER_CONVERTED, 1f, 0.6f);
         return amount;
     }
 
-    private void setup(Mob m, Player owner, ArmyType t) {
-        m.setCustomName(t.color + t.display + " Soldier");
+    /** Named bot for a base. Not tied to any player; stays put. */
+    public Mob spawnResident(ArmyType t, Location loc, String name) {
+        Squad s = squads.computeIfAbsent(RESIDENT + ":" + t.id, k -> new Squad(RESIDENT, t));
+        s.mode = Mode.STAY;
+        Mob m = spawnMob(loc, t, RESIDENT, name);
+        s.ids.add(m.getUniqueId());
+        spawnFx(loc, t);
+        return m;
+    }
+
+    private String pickName(Squad s, ArmyType t) {
+        int i = s.nameIdx++;
+        if (t.names.isEmpty()) return t.display + " Soldier";
+        String n = t.names.get(i % t.names.size());
+        return i >= t.names.size() ? n + " " + (i / t.names.size() + 1) : n;
+    }
+
+    private Mob spawnMob(Location loc, ArmyType t, UUID owner, String name) {
+        World w = loc.getWorld();
+        Mob m = (Mob) w.spawnEntity(loc, t.mob);
+        m.setCustomName(t.color + name);
         m.setCustomNameVisible(true);
         m.setPersistent(true);
         m.setRemoveWhenFarAway(false);
         m.setCanPickupItems(false);
+        m.setSilent(true);
+        m.setInvisible(true);                    // the Mannequin / stand is the visible body
         if (m instanceof Ageable a) a.setAdult();
         EntityEquipment eq = m.getEquipment();
-        if (eq != null) {
-            if (t.helmet != null) eq.setHelmet(new ItemStack(t.helmet));
-            if (t.chest != null) eq.setChestplate(new ItemStack(t.chest));
-            if (t.legs != null) eq.setLeggings(new ItemStack(t.legs));
-            if (t.boots != null) eq.setBoots(new ItemStack(t.boots));
-            if (t.weapon != null) eq.setItemInMainHand(new ItemStack(t.weapon));
-            eq.setHelmetDropChance(0f); eq.setChestplateDropChance(0f);
-            eq.setLeggingsDropChance(0f); eq.setBootsDropChance(0f);
-            eq.setItemInMainHandDropChance(0f);
-        }
+        if (eq != null) eq.clear();
         attr(m, Attribute.MAX_HEALTH, t.health);
         m.setHealth(t.health);
         attr(m, Attribute.ATTACK_DAMAGE, t.damage);
         attr(m, Attribute.MOVEMENT_SPEED, t.speed);
         attr(m, Attribute.FOLLOW_RANGE, 40);
         m.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, PotionEffect.INFINITE_DURATION, 0, false, false));
-        m.getPersistentDataContainer().set(ownerKey, PersistentDataType.STRING, owner.getUniqueId().toString());
+        m.getPersistentDataContainer().set(ownerKey, PersistentDataType.STRING, owner.toString());
         m.getPersistentDataContainer().set(armyKey, PersistentDataType.STRING, t.id);
+
+        Entity vis = NpcVisual.spawn(loc, t);
+        vis.getPersistentDataContainer().set(visualKey, PersistentDataType.STRING, m.getUniqueId().toString());
+        mobToVisual.put(m.getUniqueId(), vis.getUniqueId());
+        visualToMob.put(vis.getUniqueId(), m.getUniqueId());
+        return m;
     }
 
     private void attr(Mob m, Attribute a, double v) {
@@ -132,12 +230,62 @@ public class ArmyManager {
         if (i != null) i.setBaseValue(v);
     }
 
+    // ---------- summon visuals ----------
+    private void spawnFx(Location at, ArmyType t) {
+        World w = at.getWorld();
+        Location c = at.clone().add(0, 1, 0);
+        switch (t.summon) {
+            case "end_portal" -> {
+                w.spawnParticle(Particle.PORTAL, c, 40, 0.4, 0.8, 0.4, 0.6);
+                w.playSound(at, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 0.7f);
+            }
+            case "clown_portal" -> {
+                w.spawnParticle(Particle.FIREWORK, c, 25, 0.4, 0.8, 0.4, 0.05);
+                w.playSound(at, Sound.ENTITY_FIREWORK_ROCKET_BLAST, 1f, 1.3f);
+            }
+            default -> { // law: just appear
+                w.spawnParticle(Particle.CLOUD, c, 25, 0.3, 0.8, 0.3, 0.03);
+                w.spawnParticle(Particle.SMOKE, c, 10, 0.3, 0.8, 0.3, 0.02);
+                w.playSound(at, Sound.ENTITY_EVOKER_CAST_SPELL, 1f, 1.2f);
+            }
+        }
+    }
+
+    private void portalEffect(Location c, Vector dir, ArmyType t, int totalTicks) {
+        final World w = c.getWorld();
+        final Vector right = new Vector(-dir.getZ(), 0, dir.getX());
+        final boolean end = t.summon.equals("end_portal");
+        if (end) w.playSound(c, Sound.BLOCK_END_PORTAL_SPAWN, 0.6f, 1.4f);
+        else w.playSound(c, Sound.ENTITY_FIREWORK_ROCKET_LAUNCH, 1f, 0.8f);
+        new BukkitRunnable() {
+            int tick = 0;
+            @Override public void run() {
+                tick += 2;
+                for (int k = 0; k < 28; k++) { // glowing ring
+                    double a = k * 2 * Math.PI / 28 + tick * 0.15;
+                    Location pt = c.clone().add(right.clone().multiply(Math.cos(a) * 1.4)).add(0, 1.6 + Math.sin(a) * 1.9, 0);
+                    Color col = end ? Color.fromRGB(110, 20, 190)
+                            : Color.fromRGB((int) (Math.random() * 256), (int) (Math.random() * 256), (int) (Math.random() * 256));
+                    w.spawnParticle(Particle.DUST, pt, 1, 0, 0, 0, 0, new Particle.DustOptions(col, 1.6f));
+                }
+                for (int k = 0; k < 12; k++) { // fill the disc
+                    double rr = Math.sqrt(Math.random()), th = Math.random() * Math.PI * 2;
+                    Location pt = c.clone().add(right.clone().multiply(Math.cos(th) * rr * 1.3)).add(0, 1.6 + Math.sin(th) * rr * 1.8, 0);
+                    if (end) w.spawnParticle(Particle.PORTAL, pt, 2, 0.05, 0.05, 0.05, 0.1);
+                    else w.spawnParticle(Particle.FIREWORK, pt, 1, 0.05, 0.05, 0.05, 0.02);
+                }
+                if (tick >= totalTicks) cancel();
+            }
+        }.runTaskTimer(plugin, 0L, 2L);
+    }
+
+    // ---------- commands ----------
     public int dismiss(Player p, ArmyType t) {
         Squad s = squad(p.getUniqueId(), t);
         List<Mob> l = s.live();
         for (Mob m : l) {
             m.getWorld().spawnParticle(Particle.SMOKE, m.getLocation().add(0, 1, 0), 20, 0.3, 0.6, 0.3, 0.02);
-            m.remove();
+            kill(m);
         }
         s.ids.clear();
         return l.size();
@@ -147,14 +295,20 @@ public class ArmyManager {
         for (Iterator<Squad> it = squads.values().iterator(); it.hasNext(); ) {
             Squad s = it.next();
             if (!s.owner.equals(owner)) continue;
-            for (Mob m : s.live()) m.remove();
+            for (Mob m : s.live()) kill(m);
             it.remove();
         }
     }
 
     public void dismissEverything() {
-        for (Squad s : squads.values()) for (Mob m : s.live()) m.remove();
+        for (Squad s : squads.values()) for (Mob m : s.live()) kill(m);
         squads.clear();
+        for (UUID v : new ArrayList<>(visualToMob.keySet())) {
+            Entity e = Bukkit.getEntity(v);
+            if (e != null) e.remove();
+        }
+        visualToMob.clear();
+        mobToVisual.clear();
     }
 
     public void follow(Player p, ArmyType t) {
@@ -183,11 +337,12 @@ public class ArmyManager {
 
     public LivingEntity lookTarget(Player p) {
         Entity e = p.getTargetEntity(60);
-        if (e instanceof LivingEntity le && ownerOf(le) == null) return le;
+        if (e != null && isVisual(e)) e = linkedMob(e);
+        if (e instanceof LivingEntity le && !p.getUniqueId().equals(ownerOf(le))) return le;
         LivingEntity best = null;
         double bd = 625;
         for (Entity n : p.getNearbyEntities(25, 25, 25)) {
-            if (n instanceof LivingEntity le && !(n instanceof ArmorStand) && ownerOf(n) == null) {
+            if (n instanceof LivingEntity le && !(n instanceof ArmorStand) && !isVisual(n) && !p.getUniqueId().equals(ownerOf(n))) {
                 double d = le.getLocation().distanceSquared(p.getLocation());
                 if (d < bd) { bd = d; best = le; }
             }
@@ -198,6 +353,7 @@ public class ArmyManager {
     /** Soldiers jump into fights the owner is part of. */
     public void assist(Player owner, LivingEntity target) {
         if (!plugin.getConfig().getBoolean("assist-owner", true)) return;
+        if (isVisual(target)) return;
         if (target.getUniqueId().equals(owner.getUniqueId()) || owner.getUniqueId().equals(ownerOf(target))) return;
         for (Squad s : squads.values()) {
             if (!s.owner.equals(owner.getUniqueId()) || s.mode == Mode.STAY) continue;
@@ -256,7 +412,7 @@ public class ArmyManager {
                     for (int i = 0; i < mobs.size(); i++) {
                         Mob m = mobs.get(i);
                         Location slot = slots.get(i);
-                        if (m.getTarget() != null && m.getTarget().isValid()) continue; // busy fighting
+                        if (m.getTarget() != null && m.getTarget().isValid()) continue;
                         if (m.getWorld() != slot.getWorld() || m.getLocation().distanceSquared(slot) > 900) { m.teleport(slot); continue; }
                         if (m.getLocation().distanceSquared(slot) > 2.25) m.getPathfinder().moveTo(slot, 1.3);
                         else m.setRotation(slot.getYaw(), 0);

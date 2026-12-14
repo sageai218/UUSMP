@@ -1,28 +1,67 @@
 # ---------------------------------------------------------------
-# UUSMP config.  Armies are fully data driven: copy a block under
-# "armies" to create a new one, then use  /army <id> summon
-# (/null, /clown and /law are shortcuts for those three ids)
+# UUSMP config.  Armies are data driven: copy a block under "armies"
+# to make a new one, then /army reload.
+#   skin:   a Minecraft USERNAME whose skin the bots wear (blank = default skin)
+#   summon: end_portal | clown_portal | appear
+#   names:  bots take these names in order (then "Name 2", "Name 3"...)
 # ---------------------------------------------------------------
 max-soldiers-per-player: 30
 default-summon-amount: 10
-assist-owner: true          # soldiers join fights you are in
-gift-cooldown-seconds: 30   # /null give cooldown
+assist-owner: true
+gift-cooldown-seconds: 30
 
 potup:
   seconds: 120
-  amplifier: 1              # 1 = level II
+  amplifier: 1
 
 orbitals:
-  wither: { cooldown: 5, radius: 7 }
-  stab:   { cooldown: 3 }
-  nuke:   { cooldown: 60, power: 12, delay-seconds: 3, break-blocks: false }
+  break-blocks: false        # true = TNT / skulls also destroy terrain
+  fuse-ticks: 60             # TNT fuse for stab (20 ticks = 1s)
+  wither:
+    cooldown: 5
+    blue-skulls: 40          # charged (blue) skulls dropped in one spot
+    height: 14
+  stab:
+    cooldown: 3
+    tnt: 40                  # height of the TNT pole
+  nuke:
+    cooldown: 60
+    rings: 3                 # default ring count (/orbital fire nuke <rings>)
+    spacing: 2.0             # blocks between TNT in a ring
+    delay-seconds: 3
   stasis: { cooldown: 20, radius: 8, seconds: 8 }
+
+farlands:
+  start-distance: 12550000   # X/Z distance where the Farlands begin
+
+bases:
+  "null":
+    dimension: THE_END
+    x: 150
+    y: 80
+    z: 0
+    bots: ["Null Prime", "Null Warden", "Null Reaper", "Null Phantom"]
+  clown:
+    dimension: NORMAL
+    x: 250
+    y: -1                    # -1 = use the ground height
+    z: 250
+    bots: ["Honk", "Jester", "Ringmaster", "Jingles"]
+  law:
+    dimension: NETHER
+    x: 0
+    y: 75
+    z: 150
+    bots: ["Judge", "Sheriff", "Warden", "Bailiff"]
 
 armies:
   "null":
     display: "Null"
     color: DARK_GRAY
-    mob: ZOMBIE
+    mob: VINDICATOR
+    skin: ""
+    summon: end_portal
+    names: ["Null", "Null Shade", "Null Wraith", "Null Specter", "Null Husk", "Null Stalker", "Null Void", "Null Revenant"]
     helmet: NETHERITE_HELMET
     chestplate: NETHERITE_CHESTPLATE
     leggings: NETHERITE_LEGGINGS
@@ -36,6 +75,9 @@ armies:
     display: "Clown"
     color: LIGHT_PURPLE
     mob: VINDICATOR
+    skin: ""
+    summon: clown_portal
+    names: ["Honk", "Giggles", "Bozo", "Jingles", "Pie", "Confetti", "Noodle", "Squeaky"]
     helmet: GOLDEN_HELMET
     chestplate: GOLDEN_CHESTPLATE
     leggings: GOLDEN_LEGGINGS
@@ -48,7 +90,10 @@ armies:
   law:
     display: "Law"
     color: BLUE
-    mob: PIGLIN_BRUTE
+    mob: VINDICATOR
+    skin: ""
+    summon: appear
+    names: ["Officer", "Deputy", "Marshal", "Inspector", "Constable", "Trooper", "Bailiff", "Sergeant"]
     helmet: IRON_HELMET
     chestplate: IRON_CHESTPLATE
     leggings: IRON_LEGGINGS
@@ -58,16 +103,3 @@ armies:
     damage: 8
     speed: 0.30
     gifts: ["IRON_INGOT:32", "SHIELD:1", "COOKED_BEEF:16"]
-  ender:
-    display: "Ender"
-    color: DARK_PURPLE
-    mob: SKELETON
-    helmet: DIAMOND_HELMET
-    chestplate: DIAMOND_CHESTPLATE
-    leggings: DIAMOND_LEGGINGS
-    boots: DIAMOND_BOOTS
-    weapon: BOW
-    health: 30
-    damage: 6
-    speed: 0.28
-    gifts: ["ARROW:64", "ENDER_PEARL:16"]

@@ -12,6 +12,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.block.Block;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -37,7 +41,7 @@ public class ForgeGUI implements CommandExecutor, Listener {
         return true;
     }
 
-    private void open(Player p) {
+    public void open(Player p) {
         Inventory inv = Bukkit.createInventory(new Holder(), 27, ChatColor.GOLD + "" + ChatColor.BOLD + "UU Forge");
         ItemStack pane = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
         ItemMeta pm = pane.getItemMeta();
@@ -98,5 +102,17 @@ public class ForgeGUI implements CommandExecutor, Listener {
     @EventHandler
     public void onDrag(InventoryDragEvent e) {
         if (e.getView().getTopInventory().getHolder() instanceof Holder) e.setCancelled(true);
+    }
+
+    /** Right-click any anvil inside the Underworld to use the Forge. */
+    @EventHandler
+    public void onInteract(PlayerInteractEvent e) {
+        if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getHand() != EquipmentSlot.HAND) return;
+        Block b = e.getClickedBlock();
+        if (b == null || !b.getWorld().getName().equals(WorldManager.UNDERWORLD)) return;
+        Material m = b.getType();
+        if (m != Material.ANVIL && m != Material.CHIPPED_ANVIL && m != Material.DAMAGED_ANVIL) return;
+        e.setCancelled(true);
+        if (e.getPlayer().hasPermission("uusmp.use")) open(e.getPlayer());
     }
 }

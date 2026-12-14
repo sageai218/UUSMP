@@ -17,7 +17,8 @@ public class ArmyType {
     public final EntityType mob;
     public final Material helmet, chest, legs, boots, weapon;
     public final double health, damage, speed;
-    public final List<String> gifts;
+    public final List<String> gifts, names;
+    public final String skin, summon;
 
     private ArmyType(String id, ConfigurationSection s) {
         this.id = id;
@@ -25,9 +26,9 @@ public class ArmyType {
         ChatColor c = ChatColor.GRAY;
         try { c = ChatColor.valueOf(s.getString("color", "GRAY").toUpperCase()); } catch (IllegalArgumentException ignored) {}
         this.color = c;
-        EntityType t = EntityType.ZOMBIE;
+        EntityType t = EntityType.VINDICATOR;
         try {
-            EntityType parsed = EntityType.valueOf(s.getString("mob", "ZOMBIE").toUpperCase());
+            EntityType parsed = EntityType.valueOf(s.getString("mob", "VINDICATOR").toUpperCase());
             Class<?> cls = parsed.getEntityClass();
             if (cls != null && Mob.class.isAssignableFrom(cls)) t = parsed;
         } catch (IllegalArgumentException ignored) {}
@@ -41,6 +42,9 @@ public class ArmyType {
         this.damage = s.getDouble("damage", 6);
         this.speed = s.getDouble("speed", 0.3);
         this.gifts = s.getStringList("gifts");
+        this.names = s.getStringList("names");
+        this.skin = s.getString("skin", "");
+        this.summon = s.getString("summon", "appear").toLowerCase();
     }
 
     private static Material mat(String n) {

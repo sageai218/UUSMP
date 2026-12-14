@@ -17,7 +17,6 @@ public class UUSMP extends JavaPlugin {
         saveDefaultConfig();
         UUWeapon.init(this);
 
-        // /uusmp works even if something else below fails, so you can always check the plugin is alive
         reg("uusmp", (sender, cmd, label, args) -> {
             sender.sendMessage(ChatColor.GREEN + "UUSMP is running. Armies loaded: "
                     + (armies == null ? "ERROR (check console)" : String.join(", ", armies.types.keySet()))
@@ -30,14 +29,15 @@ public class UUSMP extends JavaPlugin {
             for (String id : new String[]{"null", "clown", "law"}) reg(id, new ArmyCommand(this, armies, id));
             reg("army", new ArmyCommand(this, armies, null));
             Bukkit.getPluginManager().registerEvents(new ArmyListener(armies), this);
+            reg("uubase", new Bases(this, armies));
         } catch (Throwable t) {
             getLogger().log(Level.SEVERE, "Army module failed to start", t);
         }
 
-        OrbitalManager orbitals = null;
         try {
-            orbitals = new OrbitalManager(this, armies);
+            OrbitalManager orbitals = new OrbitalManager(this, armies);
             reg("orbital", orbitals);
+            Bukkit.getPluginManager().registerEvents(orbitals, this);
             Bukkit.getPluginManager().registerEvents(new WeaponListener(orbitals), this);
         } catch (Throwable t) {
             getLogger().log(Level.SEVERE, "Orbital/weapon module failed to start", t);

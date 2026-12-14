@@ -7,6 +7,10 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.*;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -16,7 +20,7 @@ import org.bukkit.util.Vector;
 import java.util.*;
 
 /** Orbitals: Wither, Stab, Nuke, Stasis. Also handles /orbital. */
-public class OrbitalManager implements CommandExecutor, TabCompleter {
+public class OrbitalManager implements CommandExecutor, TabCompleter, Listener {
     public enum Orbital {
         WITHER(Color.fromRGB(25, 25, 25), "Wither", 5),
         STAB(Color.fromRGB(220, 20, 20), "Stab", 3),
@@ -29,6 +33,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
 
     private final UUSMP plugin;
     private final ArmyManager armies;
+    private final NamespacedKey orbKey;
     private final Map<UUID, List<Orbital>> active = new HashMap<>();
     private final Map<String, Long> cds = new HashMap<>();
     private final Set<UUID> frozen = new HashSet<>();
@@ -37,7 +42,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
     public OrbitalManager(UUSMP plugin, ArmyManager armies) {
         this.plugin = plugin;
         this.armies = armies;
-        // orbiting visuals
+        this.orbKey = new NamespacedKey(plugin, "uu_orbital");
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             tick++;
             for (Map.Entry<UUID, List<Orbital>> en : active.entrySet()) {
@@ -54,6 +59,14 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
     }
 
     private FileConfiguration cfg() { return plugin.getConfig(); }
+    private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    /** TNT and skulls from orbitals only hurt entities unless orbitals.break-blocks is true. */
+    @EventHandler
+    public void onExplode(EntityExplodeEvent e) {
+        if (e.getEntity().getPersistentDataContainer().has(orbKey, PersistentDataType.BYTE)
+                && !cfg().getBoolean("orbitals.break-blocks", false)) e.blockList().clear();
+    }
 
     // ---------------- command ----------------
     @Override
@@ -61,7 +74,8 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
         if (!(s instanceof Player p)) { s.sendMessage("Players only."); return true; }
         if (!p.hasPermission("uusmp.use")) { p.sendMessage(ChatColor.RED + "No permission."); return true; }
         if (args.length == 0) {
-            p.sendMessage(ChatColor.GOLD + "/orbital summon <wither|stab|nuke|stasis> | fire [type|all] | clear | list");
+            p.sendMessage(ChatColor.GOLD + "/orbital summon <wither|stab|nuke|stasis> | fire [type|all] [rings] | clear | list");
+            p.sendMessage(ChatColor.GRAY + "Nuke rings: /orbital fire nuke 5  (ring 1 = 30 TNT, +5 per ring)");
             return true;
         }
         switch (args[0].toLowerCase()) {
@@ -80,7 +94,12 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
                 if (args.length > 1 && !args[1].equalsIgnoreCase("all")) {
                     Orbital o = parse(args[1]);
                     if (o == null || !l.contains(o)) { p.sendMessage(ChatColor.RED + "You don't have that orbital active."); return true; }
-                    fire(p, o);
+                    Integer rings = null;
+                    if (args.length > 2) {
+                        try { rings = Integer.parseInt(args[2]); }
+                        catch (NumberFormatException ex) { p.sendMessage(ChatColor.RED + "Rings must be a number."); return true; }
+                    }
+                    fire(p, o, rings);
                 } else fireAll(p);
             }
             case "clear" -> { active.remove(p.getUniqueId()); p.sendMessage(ChatColor.GRAY + "Orbitals cleared."); }
@@ -101,7 +120,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
             if (args[0].equalsIgnoreCase("fire")) out.add("all");
             if (args[0].equalsIgnoreCase("summon") || args[0].equalsIgnoreCase("fire"))
                 for (Orbital o : Orbital.values()) out.add(o.name().toLowerCase());
-        }
+        } else if (args.length == 3 && args[1].equalsIgnoreCase("nuke")) out.addAll(List.of("1", "2", "3", "5", "8", "12"));
         String pre = args[args.length - 1].toLowerCase();
         return out.stream().filter(x -> x.startsWith(pre)).toList();
     }
@@ -115,11 +134,11 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
         List<Orbital> l = new ArrayList<>(new LinkedHashSet<>(active.getOrDefault(p.getUniqueId(), List.of())));
         for (int i = 0; i < l.size(); i++) {
             final Orbital o = l.get(i);
-            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) fire(p, o); }, i * 6L);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> { if (p.isOnline()) fire(p, o, null); }, i * 6L);
         }
     }
 
-    public boolean fire(Player p, Orbital o) {
+    public boolean fire(Player p, Orbital o, Integer rings) {
         String key = p.getUniqueId() + o.name();
         long now = System.currentTimeMillis();
         Long until = cds.get(key);
@@ -132,7 +151,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
         switch (o) {
             case WITHER -> wither(p, t);
             case STAB -> stab(p, t);
-            case NUKE -> nuke(p, t);
+            case NUKE -> nuke(p, t, rings);
             case STASIS -> stasis(p, t);
         }
         return true;
@@ -146,94 +165,101 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
         return p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(40));
     }
 
-    /** Everything alive near c except the caster and the caster's soldiers. */
+    /** Everything alive near c except the caster, the caster's bots and bot bodies. */
     public List<LivingEntity> enemies(Player p, Location c, double r) {
         List<LivingEntity> out = new ArrayList<>();
         for (Entity e : c.getWorld().getNearbyEntities(c, r, r, r)) {
             if (e instanceof LivingEntity le && !(e instanceof ArmorStand) && !e.equals(p)
-                    && !p.getUniqueId().equals(armies.ownerOf(e))) out.add(le);
+                    && !armies.isVisual(e) && !p.getUniqueId().equals(armies.ownerOf(e))) out.add(le);
         }
         return out;
     }
 
-    // ---- WITHER: huge black cloud that withers + blinds everything in it ----
+    private TNTPrimed tnt(Player p, Location l, int fuse) {
+        TNTPrimed t = l.getWorld().spawn(l, TNTPrimed.class);
+        t.setFuseTicks(fuse);
+        t.setSource(p);
+        t.setGravity(false);
+        t.setVelocity(new Vector(0, 0, 0));
+        t.getPersistentDataContainer().set(orbKey, PersistentDataType.BYTE, (byte) 1);
+        return t;
+    }
+
+    private void protectCaster(Player p, int fuse) {
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (p.isOnline()) p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 100, 4));
+        }, Math.max(1, fuse - 2));
+    }
+
+    // ---- WITHER: a cloud of blue (charged) skulls in one spot + one normal skull dead centre ----
     private void wither(Player p, Location t) {
-        final double r = cfg().getDouble("orbitals.wither.radius", 7);
         final World w = t.getWorld();
+        final int blue = clamp(cfg().getInt("orbitals.wither.blue-skulls", 40), 1, 200);
+        final double height = cfg().getDouble("orbitals.wither.height", 14);
+        final Location top = t.clone().add(0, height, 0);
         w.playSound(t, Sound.ENTITY_WITHER_SPAWN, 1f, 0.6f);
-        for (LivingEntity le : enemies(p, t, r)) {
-            le.addPotionEffect(new PotionEffect(PotionEffectType.WITHER, 200, 3));
-            le.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, 100, 0));
-        }
-        new BukkitRunnable() {
-            int i = 0;
-            public void run() {
-                for (int k = 0; k < 40; k++) {
-                    double th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1), rr = r * Math.random();
-                    Location l = t.clone().add(rr * Math.sin(ph) * Math.cos(th), rr * Math.cos(ph) + 1, rr * Math.sin(ph) * Math.sin(th));
-                    w.spawnParticle(Particle.DUST, l, 1, 0, 0, 0, 0, new Particle.DustOptions(Color.BLACK, 2f));
-                }
-                w.spawnParticle(Particle.SQUID_INK, t, 10, r / 2, 1, r / 2, 0.02);
-                if (++i >= 20) cancel();
-            }
-        }.runTaskTimer(plugin, 0L, 2L);
+        for (int i = 0; i < blue; i++)
+            Bukkit.getScheduler().runTaskLater(plugin, () -> skull(p, top, 1.5, true), (i / 5) * 2L);
+        skull(p, top, 0, false); // the single normal skull in the middle
     }
 
-    // ---- STAB: a rolling line of fangs from you to the target ----
+    private void skull(Player p, Location top, double spread, boolean blue) {
+        double a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
+        Location l = top.clone().add(Math.cos(a) * r, spread == 0 ? 0 : Math.random() * 1.5, Math.sin(a) * r);
+        WitherSkull s = top.getWorld().spawn(l, WitherSkull.class);
+        s.setShooter(p);
+        s.setCharged(blue);
+        s.setDirection(new Vector(0, -1, 0));
+        s.setVelocity(new Vector(0, -1.2, 0));
+        s.getPersistentDataContainer().set(orbKey, PersistentDataType.BYTE, (byte) 1);
+    }
+
+    // ---- STAB: a tall pole of TNT in one spot, all detonating at once ----
     private void stab(Player p, Location t) {
-        final World w = t.getWorld();
-        final Location from = p.getLocation();
-        Vector d = t.toVector().subtract(from.toVector());
-        d.setY(0);
-        double len = d.length();
-        if (len < 1) { d = p.getLocation().getDirection().setY(0); len = 10; }
-        final Vector dir = d.normalize();
-        final double dist = Math.min(len, 40);
-        w.playSound(from, Sound.ENTITY_EVOKER_PREPARE_ATTACK, 1f, 0.8f);
-        new BukkitRunnable() {
-            int i = 1;
-            public void run() {
-                for (int k = 0; k < 2; k++, i++) {
-                    double dd = i * 1.3;
-                    if (dd > dist + 3) { cancel(); return; }
-                    Location l = from.clone().add(dir.clone().multiply(dd));
-                    l.setY(from.getY() + (t.getY() - from.getY()) * Math.min(1, dd / Math.max(dist, 1)));
-                    EvokerFangs f = w.spawn(l, EvokerFangs.class);
-                    f.setOwner(p);
-                }
-            }
-        }.runTaskTimer(plugin, 0L, 1L);
+        final int count = clamp(cfg().getInt("orbitals.stab.tnt", 40), 1, 300);
+        final int fuse = cfg().getInt("orbitals.fuse-ticks", 60);
+        Location base = new Location(t.getWorld(), t.getBlockX() + 0.5, t.getY(), t.getBlockZ() + 0.5);
+        for (int i = 0; i < count; i++) tnt(p, base.clone().add(0, i * 1.0, 0), fuse);
+        base.getWorld().playSound(base, Sound.ENTITY_TNT_PRIMED, 2f, 0.8f);
+        protectCaster(p, fuse);
     }
 
-    // ---- NUKE: telegraphed countdown, then a huge explosion ----
-    private void nuke(Player p, Location t) {
-        final double power = cfg().getDouble("orbitals.nuke.power", 12);
-        final boolean blocks = cfg().getBoolean("orbitals.nuke.break-blocks", false);
-        final int delay = cfg().getInt("orbitals.nuke.delay-seconds", 3);
+    // ---- NUKE: concentric rings of TNT. Ring 1 = 30, ring 2 = 35, +5 each ring. All detonate together ----
+    private void nuke(Player p, Location t, Integer ringsArg) {
+        final int rings = clamp(ringsArg != null ? ringsArg : cfg().getInt("orbitals.nuke.rings", 3), 1, 12);
+        final double spacing = cfg().getDouble("orbitals.nuke.spacing", 2.0);
+        final int fuse = cfg().getInt("orbitals.nuke.delay-seconds", 3) * 20;
         final World w = t.getWorld();
+        final Location c = new Location(w, t.getX(), t.getY() + 0.5, t.getZ());
+        final double[] radii = new double[rings];
+        int total = 0;
+        for (int k = 0; k < rings; k++) {
+            int n = 30 + 5 * k;
+            double r = n * spacing / (2 * Math.PI);
+            radii[k] = r;
+            total += n;
+            for (int i = 0; i < n; i++) {
+                double a = 2 * Math.PI * i / n;
+                tnt(p, c.clone().add(Math.cos(a) * r, 0, Math.sin(a) * r), fuse);
+            }
+        }
         for (Player n : w.getPlayers())
             if (n.getLocation().distanceSquared(t) < 10000)
-                n.sendTitle(ChatColor.RED + "\u2622 NUKE INCOMING \u2622", ChatColor.GRAY + "Detonation in " + delay + "s", 5, 40, 10);
+                n.sendTitle(ChatColor.RED + "\u2622 NUKE INCOMING \u2622", ChatColor.GRAY + "" + rings + " rings, " + total + " TNT", 5, 40, 10);
+        p.sendMessage(ChatColor.GOLD + "Nuke: " + rings + " rings, " + total + " TNT.");
+        protectCaster(p, fuse);
         new BukkitRunnable() {
             int ticks = 0;
-            public void run() {
-                ticks += 2;
-                double prog = Math.min(1, ticks / (delay * 20.0));
-                double rad = 6 * (1 - prog) + 0.5;
-                for (int k = 0; k < 24; k++) {
-                    double a = k * Math.PI / 12;
-                    w.spawnParticle(Particle.FLAME, t.clone().add(Math.cos(a) * rad, 0.3, Math.sin(a) * rad), 1, 0, 0, 0, 0);
-                }
-                for (int y = 0; y < 30; y += 3) w.spawnParticle(Particle.END_ROD, t.clone().add(0, y, 0), 1, 0, 0, 0, 0);
-                if (ticks % 20 == 0) w.playSound(t, Sound.ENTITY_TNT_PRIMED, 2f, 0.7f);
-                if (ticks >= delay * 20) {
-                    cancel();
-                    p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 100, 4)); // caster is safe
-                    w.createExplosion(t, (float) power, false, blocks, p);
-                    w.spawnParticle(Particle.EXPLOSION_EMITTER, t, 5, 3, 2, 3, 0);
-                }
+            @Override public void run() {
+                ticks += 4;
+                for (double r : radii)
+                    for (int k = 0; k < 24; k++) {
+                        double a = k * Math.PI / 12;
+                        w.spawnParticle(Particle.FLAME, c.clone().add(Math.cos(a) * r, 0.2, Math.sin(a) * r), 1, 0, 0, 0, 0);
+                    }
+                if (ticks >= fuse) cancel();
             }
-        }.runTaskTimer(plugin, 0L, 2L);
+        }.runTaskTimer(plugin, 0L, 4L);
     }
 
     // ---- STASIS: freeze everything in an area ----
@@ -248,7 +274,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
             final boolean hadAI = mob != null && mob.hasAI();
             if (mob != null) mob.setAI(false);
             le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, ticks, 255, false, true));
-            le.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, ticks, 128, false, false)); // 128 = can't jump
+            le.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, ticks, 128, false, false));
             le.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, ticks, 0, false, false));
             le.setFreezeTicks(le.getMaxFreezeTicks());
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
@@ -258,7 +284,7 @@ public class OrbitalManager implements CommandExecutor, TabCompleter {
         }
         new BukkitRunnable() {
             int i = 0;
-            public void run() {
+            @Override public void run() {
                 for (int k = 0; k < 30; k++) {
                     double a = Math.random() * Math.PI * 2, rr = r * Math.sqrt(Math.random());
                     w.spawnParticle(Particle.SNOWFLAKE, t.clone().add(Math.cos(a) * rr, Math.random() * 3, Math.sin(a) * rr), 1, 0, 0, 0, 0);

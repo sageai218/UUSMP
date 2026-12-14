@@ -2,7 +2,7 @@ name: UUSMP
 version: 1.0.0
 main: uusmp.UUSMP
 api-version: '1.21'
-description: Unstable-SMP style armies, orbitals, weapons, forge, underworld and farlands
+description: Unstable-SMP style armies, orbitals, weapons, forge, underworld, farlands and bases
 commands:
   uusmp:
     description: UUSMP status
@@ -24,7 +24,12 @@ commands:
     description: Travel to / from the Underworld
   farlands:
     description: Travel to / from the Farlands
+  uubase:
+    description: Build / visit the Null, Clown and Law bases
 permissions:
   uusmp.use:
-    description: Use all UUSMP commands
+    description: Use UUSMP commands
+    default: op
+  uusmp.admin:
+    description: Build bases
     default: op
